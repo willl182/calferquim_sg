@@ -5,7 +5,7 @@
 ### Fase 0 · Antes de subir documentos
 
 - [ ] **Pasar `willl182/calferquim_sg` a privado.** Al 2026-12-01 el repo responde sin iniciar sesión. No subir documentos del SGC mientras sea público.
-- [ ] Renombrar la rama `master` a `main` (el plan asume `main`).
+- [x] Rama renombrada a `main`.
 
 ### Fase 1 · Esqueleto del repo
 
