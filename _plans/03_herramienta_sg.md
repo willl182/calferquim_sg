@@ -34,7 +34,7 @@ Variables de entorno para pruebas y casos raros: `SG_REMOTO_BASE` (reemplaza `re
 | Comando | Qué hace |
 |---|---|
 | `sg doctor` | Revisa git, git-lfs, rclone, remoto `sgc`, Python, LibreOffice, pnpm, `core.longpaths`, hooks y `origin`. Dice qué falta. |
-| `sg instalar` | Configura el clon: `git lfs install --local`, `core.hooksPath`, `core.longpaths`, `core.autocrlf false`, crea el worktree `drive`. |
+| `sg instalar` | Configura el clon: `git lfs install --local`, `core.hooksPath`, `core.longpaths`, `core.autocrlf false`. |
 | `sg estado` | Ensayo sin efectos: qué bajaría, qué subiría, qué PDF están pendientes. |
 | `sg sync` | Baja de la nube, fusiona, sube, publica PDF. |
 | `sg sync --solo-bajar` | Solo baja y fusiona. |
@@ -54,28 +54,46 @@ sg sync          # sube a la nube y regenera PDF
 
 ## Algoritmo de `sg sync`
 
+Todo ocurre directo en `main`. No hay ramas auxiliares, worktrees ni merges.
+
+La base común es `sync/estado_nube.json`, versionado: `{ruta: sha256}` de cada documento tal como quedó en la nube al terminar el último sync.
+
 1. **Bloqueo.** Local (`.git/sg-sync.lock`) y remoto (`_sg.lock` en la raíz remota, con host y hora; se ignora si tiene más de 30 minutos).
 2. **Precondiciones.**
-   - `git status --porcelain -- sgc` vacío.
-   - `git fetch origin`. Si la rama local va detrás de `origin`, avanzar con `--ff-only`; si divergió, abortar.
-   - Actualizar la rama `drive` desde `origin/drive` con `--ff-only`.
-3. **Worktree.** `.cache/drive-wt` en la rama `drive`. Si la rama no existe, se crea desde `main`.
-4. **Listado 1.** `rclone lsjson -R --files-only` de `01_Documentos`. Aborta con código 4 si hay:
+   - Estar en `main`.
+   - `git status --porcelain -- sgc sync` vacío.
+   - `git pull --ff-only`. Si divergió de `origin/main`, abortar.
+3. **Listado 1.** `rclone lsjson -R --files-only` de `01_Documentos`. Aborta con código 4 si hay:
    - archivos nativos de Google (`MimeType` que empieza por `application/vnd.google-apps.`);
    - rutas duplicadas (Drive las permite) o que solo difieren en mayúsculas;
    - nombres inválidos en Windows.
-5. **Bajada.** `rclone copy` con `--files-from-raw` hacia `drive-wt/sgc`, y se borran del worktree los archivos que ya no están en el listado. `git add -A sgc`. Si los borrados superan `max_borrados`, se deshace y aborta con código 5 (salvo `--permitir-borrados`). Commit en `drive` si hubo cambios.
-6. **Fusión.** `git merge --no-edit drive` en la rama actual. Si hay conflicto: listar archivos, `git merge --abort`, código 2.
-7. **Push.** Si hay `origin`: push de `drive`; y si se está en `main`, push de `main`. Si falla, abortar antes de subir a la nube.
-8. Si no se está en `main`, o es `--solo-bajar`: terminar aquí.
-9. **Qué subir.** `git diff --no-renames --name-status drive HEAD -- sgc`. Altas y modificaciones se copian; borrados se mueven a papelera. Si los borrados superan `max_borrados`, código 5.
+4. **Bajada a caché.** `rclone sync` de `01_Documentos` hacia `.cache/nube/` (carpeta normal, ignorada por git).
+5. **Comparación a tres bandas**, por archivo: base (`estado_nube.json`), repo (`sgc/`), nube (`.cache/nube/`).
+
+   | Base vs nube | Base vs repo | Acción |
+   |---|---|---|
+   | igual | igual | nada |
+   | cambió | igual | traer de la nube al repo |
+   | igual | cambió | subir del repo a la nube |
+   | cambió | cambió, y repo = nube | nada (ya coinciden) |
+   | cambió | cambió, y repo ≠ nube | **conflicto** |
+
+   "Cambió" incluye altas y borrados. Si hay algún conflicto: listar archivos y abortar con código 2, sin haber modificado nada.
+6. **Topes.** Si los borrados en un sentido superan `max_borrados`, abortar con código 5 (salvo `--permitir-borrados`). Esto frena el caso de un remoto mal configurado que aparece vacío.
+7. **Traer.** Copiar a `sgc/` los cambios de la nube, `git add`, commit en `main` ("nube: N archivos").
+8. **Push** de `main`. Si falla, abortar antes de subir a la nube.
+9. Si es `--solo-bajar`: actualizar `estado_nube.json` para los archivos traídos, commit, push, y terminar.
 10. **Listado 2.** Repetir el listado y compararlo con el primero (ruta, tamaño, fecha). Si algo cambió en la nube durante la corrida, abortar con código 3 y pedir que se vuelva a correr.
 11. **Subida.** `rclone copy sgc/ → 01_Documentos` con `--files-from-raw` y `--backup-dir _Papelera_sync/<fecha>`. Borrados con `rclone move` hacia la misma papelera.
-12. **Cierre.** En el worktree, `git merge --ff-only <sha de main>`; push de `drive`.
+12. **Cierre.** Reescribir `estado_nube.json` con el estado final, commit ("sync: estado de la nube") y push.
 13. **Publicar** (ver abajo), salvo `--sin-publicar`.
 14. Soltar los bloqueos.
 
-Por qué es idempotente: si la subida se corta a medias, la rama `drive` no avanzó. En la siguiente corrida los archivos ya subidos bajan como cambios idénticos a los de `main`, se fusionan limpio, y el `diff` muestra solo lo que faltaba.
+Resolver un conflicto: `sg sync --gana-nube <archivo>` copia la versión de la nube sobre la del repo y hace commit. La versión del agente queda en el historial de git; el agente la recupera con `git show HEAD~1:<archivo>` y reaplica su cambio.
+
+Por qué es idempotente: si la subida se corta a medias, `estado_nube.json` no se actualizó. En la siguiente corrida los archivos ya subidos aparecen como "cambió en los dos lados y coinciden", que no es conflicto, y solo se sube lo que faltaba.
+
+Por qué un PC desactualizado no hace daño: su `estado_nube.json` también está desactualizado, así que ve los archivos nuevos como cambios de la nube y los trae, en vez de subir encima su versión vieja.
 
 Códigos de salida: 0 bien · 1 precondición · 2 conflicto · 3 la nube cambió durante el sync · 4 contenido no admitido en la nube · 5 demasiados borrados · 6 falta LibreOffice · 7 otro sync en curso.
 
@@ -101,8 +119,8 @@ Códigos de salida: 0 bien · 1 precondición · 2 conflicto · 3 la nube cambi�
 ## Riesgos residuales
 
 - Alguien edita un archivo en el navegador justo mientras se sube: la comparación de listados cierra la ventana a segundos, no a cero. Respaldo: historial de versiones de la nube y `_Papelera_sync`.
-- Renombrados masivos en la nube: git los ve como borrado más alta; el tope de borrados los frena y hay que pasar `--permitir-borrados`.
-- El worktree `drive` duplica en disco los documentos (unos 400 MB más).
+- Renombrados masivos en la nube: se ven como borrado más alta; el tope de borrados los frena y hay que pasar `--permitir-borrados`.
+- La caché `.cache/nube` duplica en disco los documentos (unos 400 MB más).
 
 ## Cómo probarlo sin tocar la nube
 

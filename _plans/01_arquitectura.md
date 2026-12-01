@@ -44,14 +44,16 @@ Los PDF originales (certificados de laboratorio, resoluciones, RVF, hojas de seg
 
 Los binarios no se fusionan, así que el conflicto se detecta, no se resuelve solo.
 
-1. Existe una rama `drive` que representa "lo último que se vio en la nube". Vive en un worktree aparte (`.cache/drive-wt`) y se sube a GitHub para que los 4 PCs compartan la misma base.
-2. `sg sync` baja la nube a ese worktree y hace commit en `drive`.
-3. Luego hace `git merge drive` sobre la rama actual.
-   - Si solo cambió un lado, se fusiona limpio.
-   - Si un humano y un agente tocaron el mismo archivo, git lo marca como conflicto. `sg sync` aborta **sin subir nada** y lista los archivos.
-4. Política de conflicto: gana el humano (`git checkout --theirs <archivo>`) y el agente reaplica su cambio encima.
-5. Solo se sube a la nube desde `main`, y solo si `main` ya está en GitHub. Así un PC desactualizado no pisa lo que otro publicó.
-6. Lo que la subida sobrescribe o borra en la nube se mueve a `_Papelera_sync/<fecha>/`, nunca se elimina.
+**Sin ramas: todo ocurre directo en `main`.** No hay rama auxiliar, ni worktrees, ni merges.
+
+1. El archivo `sync/estado_nube.json`, versionado en `main`, guarda el hash de cada documento tal como quedó en la nube al terminar el último sync. Es la base común, y llega a los 4 PCs con un `git pull` normal.
+2. `sg sync` baja la nube a una carpeta de caché (`.cache/nube`, fuera de git) y compara, archivo por archivo, tres versiones: la base, la del repo y la de la nube.
+   - Solo cambió la nube: se copia a `sgc/` y se hace commit en `main`.
+   - Solo cambió el repo: se sube a la nube.
+   - Cambiaron los dos y quedaron distintos: conflicto. `sg sync` aborta **sin tocar nada** y lista los archivos.
+3. Política de conflicto: gana el humano. `sg sync --gana-nube <archivo>` trae la versión de la nube; la del agente no se pierde (queda en el historial de git) y el agente reaplica su cambio encima.
+4. Antes de subir a la nube se hace `git pull --ff-only` y `git push`. Así un PC desactualizado no pisa lo que otro publicó.
+5. Lo que la subida sobrescribe o borra en la nube se mueve a `_Papelera_sync/<fecha>/`, nunca se elimina.
 
 ## Estructura del repo
 
@@ -68,8 +70,9 @@ calferquim_sg/
     sg/                      CLI en Python, solo librería estándar
     hooks/                   pre-commit
   sync/mapa.toml             configuración de zonas y límites
+  sync/estado_nube.json      hash de cada documento en la nube tras el último sync
   _plans/                    este plan
-  .cache/                    (ignorado) drive-wt/  publicado/
+  .cache/                    (ignorado) nube/  publicado/
 ```
 
 ## Estructura en la nube
@@ -105,4 +108,4 @@ Recomendación actual: **OneDrive/SharePoint institucional**, dado que es Micros
 | Acceso por API | OAuth personal; con cliente en modo prueba el token caduca cada 7 días | Puede requerir consentimiento del administrador del tenant |
 | Particularidad | Puede convertir a formato nativo de Google si alguien lo activa | SharePoint modifica los Office al subirlos (les inyecta metadatos), así que el archivo vuelve distinto |
 
-La particularidad de SharePoint ya está contemplada: el archivo modificado baja en el siguiente `sg sync` como un commit más en `drive` y se fusiona limpio.
+La particularidad de SharePoint ya está contemplada: el archivo modificado baja en el siguiente `sg sync` como un cambio de la nube y entra a `main` como un commit más.
